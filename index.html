@@ -148,7 +148,8 @@
     z-index: 30;
     max-width: 88vw;
     padding: 8px 16px;
-    border-radius: 999px;
+    border-radius: 18px;
+    line-height: 1.55;
     border: 1px solid rgba(255, 214, 110, .55);
     background: rgba(4, 16, 40, .78);
     backdrop-filter: blur(6px);
@@ -192,12 +193,76 @@
     animation: photoZoom .28s ease-out;
   }
   #savePreview img { max-height: 74dvh; }   /* 给下面「长按保存」那行字留位置 */
+  #photoPreview img { max-height: 74dvh; }  /* 给下面「删除这张照片」按钮留位置 */
   @keyframes photoZoom {
     from { transform: scale(.82); opacity: 0; }
     to { transform: scale(1); opacity: 1; }
   }
   @media (prefers-reduced-motion: reduce) {
     #photoPreview img, #savePreview img { animation: none; }
+  }
+  /* 大图底部的删除按钮：删掉这张，之后生成的分享链接里也不会带它 */
+  #photoDelete {
+    position: absolute;
+    left: 50%;
+    bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)) + 22px);
+    transform: translateX(-50%);
+    min-height: 42px;
+    padding: 8px 22px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 130, 130, .75);
+    background: rgba(70, 10, 18, .62);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    color: #ffd7d7;
+    font: 500 14px "Noto Sans SC", system-ui, sans-serif;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  /* 自动复制被浏览器拦下时，弹出链接让人长按手动拷贝，不假装复制成功 */
+  #shareBox {
+    position: fixed; inset: 0; z-index: 26;
+    display: flex;
+    align-items: center; justify-content: center;
+    padding: 20px;
+    background: rgba(2, 6, 20, .82);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+  #shareBox[hidden] { display: none; }
+  #shareBox .share-card {
+    width: min(92vw, 520px);
+    padding: 20px 18px 16px;
+    border-radius: 18px;
+    border: 1px solid rgba(255, 214, 110, .55);
+    background: rgba(6, 24, 52, .92);
+    text-align: center;
+  }
+  #shareBox p { margin: 0 0 12px; font-size: 14px; line-height: 1.7; color: #ffe9a8; }
+  #shareLinkText {
+    width: 100%;
+    height: 92px;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(160, 220, 255, .35);
+    background: rgba(2, 10, 28, .85);
+    color: rgba(234, 244, 255, .92);
+    font: 12px/1.5 monospace;
+    word-break: break-all;
+    resize: none;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  #shareBoxClose {
+    margin-top: 14px;
+    min-height: 40px;
+    padding: 7px 26px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 214, 110, .65);
+    background: rgba(64, 42, 6, .5);
+    color: #ffe9a8;
+    font: 500 14px "Noto Sans SC", system-ui, sans-serif;
+    cursor: pointer;
   }
   #photoPreviewClose, #savePreviewClose {
     position: absolute;
@@ -224,6 +289,7 @@
 <div class="controls">
   <div class="chips">
     <button class="chip chip-main" id="btnPhoto" type="button">添加照片</button>
+    <button class="chip chip-main" id="btnShare" type="button">分享链接</button>
     <button class="chip chip-main" id="btnSave" type="button">保存图片</button>
     <button class="chip" id="btnFirework" type="button">烟花<kbd>空格</kbd></button>
     <button class="chip" id="btnRotate" type="button" aria-pressed="true">旋转</button>
@@ -237,6 +303,15 @@
 <div id="photoPreview" hidden role="dialog" aria-modal="true" aria-label="照片大图，点空白处关闭">
   <img id="photoPreviewImg" alt="挂在圣诞树上的照片" />
   <button id="photoPreviewClose" type="button" aria-label="关闭大图">✕</button>
+  <button id="photoDelete" type="button">删除这张照片</button>
+</div>
+
+<div id="shareBox" hidden role="dialog" aria-modal="true" aria-label="分享链接，长按拷贝">
+  <div class="share-card">
+    <p>链接在这里，长按它点「拷贝」，<br>再发到朋友圈，别人点开就能看到你的照片</p>
+    <textarea id="shareLinkText" readonly aria-label="带照片的分享链接"></textarea>
+    <button id="shareBoxClose" type="button">知道了</button>
+  </div>
 </div>
 
 <div id="toast" role="status" aria-live="polite" hidden></div>
@@ -649,7 +724,22 @@
     treeGroup.add(box); treeGroup.add(ribbon);
   });
 
-  /* ---------- 用户照片：像挂饰一样贴在树身锥面上 ---------- */
+  /* ---------- 用户照片：像挂饰一样贴在树身锥面上 ----------
+     他自己添加照片后，点「分享链接」把压缩过的照片编进网址 # 后面，
+     链接发到朋友圈，别人点开照片就自动挂在树上；删掉的照片不会进链接。 */
+  var toast = document.getElementById('toast');
+  var toastTimer = null;
+  function showToast(msg, ms) {
+    toast.textContent = msg;
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toast.hidden = true; }, ms || 3800);
+  }
+  /* 分享链接指向他自己的 GitHub 网页，朋友点开就是这个页面；
+     不用当前打开的地址，免得在预览框里生成别人打不开的链接 */
+  var SHARE_BASE = 'https://h18379244881-sudo.github.io/merry-christmas-tree/';
+  var MAX_LINK_CHARS = 64000;        /* 再长就发不出去了，提示他删掉几张 */
+  var PHOTO_TARGET_CHARS = 15000;    /* 每张照片压缩到大约这么长，链接才不至于太长 */
   var photoGroup = new THREE.Group();
   world.add(photoGroup);
   var photoFrames = [];
@@ -667,8 +757,61 @@
       f.userData.baseY = f.position.y;
     });
   }
-  function addPhoto(file) {
-    var url = URL.createObjectURL(file);
+  function updatePhotoBtn() {
+    document.getElementById('btnPhoto').textContent =
+      photoFrames.length ? '再加照片 · ' + photoFrames.length : '添加照片';
+  }
+  function removePhoto(frame) {
+    var i = photoFrames.indexOf(frame);
+    if (i < 0) return false;
+    photoFrames.splice(i, 1);
+    photoGroup.remove(frame);
+    frame.traverse(function (node) {
+      if (node.geometry) node.geometry.dispose();
+      if (node.material) {
+        if (node.material.map) node.material.map.dispose();
+        node.material.dispose();
+      }
+    });
+    layoutPhotos();                                    /* 剩下的照片重新排好 */
+    updatePhotoBtn();
+    return true;
+  }
+  /* 压缩照片：能编 WebP 就用 WebP（更小），不行用 JPEG；
+     从大到小试，压到目标大小就停，实在压不小就用最小的那档 */
+  var WEBP_ENCODE_OK = (function () {
+    try {
+      var c = document.createElement('canvas');
+      c.width = c.height = 2;
+      return c.toDataURL('image/webp').indexOf('data:image/webp') === 0;
+    } catch (err) { return false; }
+  })();
+  function compressPhoto(img) {
+    var iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+    if (!iw || !ih) return null;
+    var steps = [[520, 0.74], [440, 0.66], [380, 0.58], [320, 0.52], [260, 0.46], [200, 0.4]];
+    var best = null;
+    for (var s = 0; s < steps.length; s++) {
+      var scale = Math.min(1, steps[s][0] / Math.max(iw, ih));
+      var w = Math.max(1, Math.round(iw * scale)), h = Math.max(1, Math.round(ih * scale));
+      var c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      var g = c.getContext('2d');
+      if (!WEBP_ENCODE_OK) { g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, h); }
+      g.drawImage(img, 0, 0, w, h);
+      var data = c.toDataURL(WEBP_ENCODE_OK ? 'image/webp' : 'image/jpeg', steps[s][1]);
+      if (data.indexOf('data:image/') !== 0 ||
+          (WEBP_ENCODE_OK && data.indexOf('data:image/webp') !== 0)) {
+        data = c.toDataURL('image/jpeg', steps[s][1]);
+      }
+      best = data;
+      if (data.length <= PHOTO_TARGET_CHARS) break;
+    }
+    return best;
+  }
+  function addPhotoFromDataUrl(dataUrl, opts) {
+    opts = opts || {};
+    var done = opts.done || function () {};
     var img = new Image();
     img.onload = function () {
       var tex = new THREE.Texture(img);
@@ -679,7 +822,8 @@
       if (aspect >= 1) { h = w / aspect; } else { w = h * aspect; }
       w = Math.max(w, 0.72); h = Math.max(h, 0.72);
       var frame = new THREE.Group();
-      frame.userData.url = url;                        /* 点中照片时放大看原图 */
+      frame.userData.url = dataUrl;                    /* 点中照片时放大看 */
+      frame.userData.dataUrl = dataUrl;                /* 分享链接里编的就是这一份 */
       var border = new THREE.Mesh(
         new THREE.BoxGeometry(w + 0.16, h + 0.16, 0.07),
         new THREE.MeshBasicMaterial({ color: 0xd9a441 })
@@ -716,10 +860,44 @@
       photoGroup.add(frame);
       photoFrames.push(frame);
       layoutPhotos();
-      var btn = document.getElementById('btnPhoto');
-      btn.textContent = '再加照片 · ' + photoFrames.length;
+      updatePhotoBtn();
+      if (!opts.fromHash && photoFrames.length === 1) {
+        showToast('照片挂上树了，点「分享链接」就能发朋友圈', 4600);
+      }
+      done(true);
     };
-    img.src = url;
+    img.onerror = function () {
+      if (!opts.fromHash) showToast('这张照片没能打开，换一张试试');
+      done(false);
+    };
+    img.src = dataUrl;
+  }
+  function addPhoto(file) {
+    function useSource(src) {
+      var dataUrl = null;
+      try { dataUrl = compressPhoto(src); } catch (err) { dataUrl = null; }
+      if (src && src.close) { try { src.close(); } catch (err) {} }
+      if (!dataUrl) { showToast('这张照片没能打开，换一张试试'); return; }
+      addPhotoFromDataUrl(dataUrl);
+    }
+    function useImage() {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () { useSource(img); URL.revokeObjectURL(url); };
+      img.onerror = function () {
+        URL.revokeObjectURL(url);
+        showToast('这张照片没能打开，换一张试试');
+      };
+      img.src = url;
+    }
+    /* 手机照片带方向信息，先按正确方向读，免得挂上去是歪的 */
+    if (window.createImageBitmap) {
+      try {
+        var p = createImageBitmap(file, { imageOrientation: 'from-image' });
+        if (p && p.then) { p.then(useSource, useImage); return; }
+      } catch (err) { /* 不支持就走普通读法 */ }
+    }
+    useImage();
   }
   document.getElementById('btnPhoto').addEventListener('click', function () {
     document.getElementById('photoInput').click();
@@ -729,6 +907,120 @@
     files.slice(0, 24).forEach(addPhoto);
     e.target.value = '';
   });
+
+  /* ---------- 分享链接：照片编进网址 # 后面 ----------
+     每张照片压小后转成网址里能放的字符，多张用「.」隔开，
+     格式是 网址#p=照片.照片，别人点开时在下面解出来挂回树上 */
+  function photoToken(dataUrl) {
+    var m = /^data:image\/(jpeg|webp|png);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl || '');
+    if (!m) return null;
+    var kind = m[1] === 'webp' ? 'w' : (m[1] === 'png' ? 'p' : 'j');
+    return kind + m[2].replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+  }
+  function tokenDataUrl(token) {
+    if (!token || token.length < 120) return null;
+    var kind = token.charAt(0), body = token.slice(1);
+    if (!/^[A-Za-z0-9_-]+$/.test(body)) return null;
+    var mime = kind === 'w' ? 'image/webp'
+      : (kind === 'p' ? 'image/png' : (kind === 'j' ? 'image/jpeg' : null));
+    if (!mime) return null;
+    var b64 = body.replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4) b64 += '=';
+    return 'data:' + mime + ';base64,' + b64;
+  }
+  function buildShareLink() {
+    var tokens = [];
+    for (var i = 0; i < photoFrames.length; i++) {
+      var token = photoToken(photoFrames[i].userData.dataUrl);
+      if (!token) return null;
+      tokens.push(token);
+    }
+    return SHARE_BASE + '#p=' + tokens.join('.');
+  }
+  function copyText(text, onOk, onFail) {
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '0'; ta.style.left = '0';
+      ta.style.width = '1px'; ta.style.height = '1px';
+      ta.style.opacity = '0';
+      ta.style.fontSize = '16px';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try { ta.setSelectionRange(0, text.length); } catch (err) {}
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+      ta.remove();
+      if (ok) onOk(); else onFail();
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(onOk, fallback);
+    } else {
+      fallback();
+    }
+  }
+  document.getElementById('btnShare').addEventListener('click', function () {
+    if (!photoFrames.length) {
+      showToast('先点「添加照片」选好照片，再点分享链接', 4200);
+      return;
+    }
+    var link = buildShareLink();
+    if (!link) { showToast('链接没生成出来，再点一次试试'); return; }
+    if (link.length > MAX_LINK_CHARS) {
+      showToast('照片太多了，链接太长发不出去。点照片放大、删掉几张再试（现在 ' +
+        photoFrames.length + ' 张）', 5600);
+      return;
+    }
+    copyText(link, function () {
+      showToast('链接已复制，发朋友圈别人点开就能看到你的照片', 5600);
+    }, function () {
+      /* 自动复制被拦下：把链接亮出来让他长按拷贝，不假装复制成功 */
+      var box = document.getElementById('shareBox');
+      var text = document.getElementById('shareLinkText');
+      text.value = link;
+      box.hidden = false;
+      text.focus();
+      text.select();
+      try { text.setSelectionRange(0, link.length); } catch (err) {}
+    });
+  });
+  document.getElementById('shareBoxClose').addEventListener('click', function () {
+    document.getElementById('shareBox').hidden = true;
+    document.getElementById('shareLinkText').value = '';
+    this.blur();
+  });
+  document.getElementById('shareBox').addEventListener('click', function (e) {
+    if (e.target === this) {
+      this.hidden = true;
+      document.getElementById('shareLinkText').value = '';
+    }
+  });
+  /* 打开带照片的链接时，把 # 后面的照片解出来，一张张按顺序挂回树上 */
+  (function loadPhotosFromHash() {
+    var hash = window.location.hash || '';
+    if (hash.indexOf('#p=') !== 0) return;
+    var urls = [];
+    hash.slice(3).split('.').slice(0, 24).forEach(function (token) {
+      var url = tokenDataUrl(token);
+      if (url) urls.push(url);
+    });
+    if (!urls.length) { showToast('链接里的照片没能打开', 4200); return; }
+    var idx = 0, loaded = 0;
+    (function next() {
+      if (idx >= urls.length) {
+        if (loaded) showToast('照片已经挂在树上了，点照片可以放大看', 4600);
+        else showToast('链接里的照片没能打开', 4200);
+        return;
+      }
+      addPhotoFromDataUrl(urls[idx++], {
+        fromHash: true,
+        done: function (ok) { if (ok) loaded++; next(); }
+      });
+    })();
+  })();
 
   /* ---------- 雪花：六角冰晶造型，前景大片清晰可见 ---------- */
   function snowflakeTexture(rot, variant) {
@@ -883,15 +1175,31 @@
     }
     return null;
   }
+  var currentPhotoFrame = null;
   function openPhoto(frame) {
+    currentPhotoFrame = frame;
     photoPreviewImg.src = frame.userData.url;
     photoPreview.hidden = false;
     document.getElementById('photoPreviewClose').focus();
   }
   function closePhoto() {
+    currentPhotoFrame = null;
     photoPreview.hidden = true;
     photoPreviewImg.removeAttribute('src');
   }
+  function deleteCurrentPhoto() {
+    if (!currentPhotoFrame) return;
+    var frame = currentPhotoFrame;
+    closePhoto();
+    if (removePhoto(frame)) {
+      showToast('照片已删掉，分享链接里也不会有这张了', 4600);
+    }
+  }
+  document.getElementById('photoDelete').addEventListener('click', function (e) {
+    e.stopPropagation();
+    deleteCurrentPhoto();
+    this.blur();
+  });
   photoPreview.addEventListener('click', function (e) {
     if (e.target !== photoPreviewImg) closePhoto();   /* 点空白处或 ✕ 收起 */
   });
@@ -949,14 +1257,7 @@
   var btnSave = document.getElementById('btnSave');
   var savePreview = document.getElementById('savePreview');
   var savePreviewImg = document.getElementById('savePreviewImg');
-  var toast = document.getElementById('toast');
-  var toastTimer = null, saveUrl = null, saving = false;
-  function showToast(msg) {
-    toast.textContent = msg;
-    toast.hidden = false;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { toast.hidden = true; }, 3800);
-  }
+  var saveUrl = null, saving = false;
   function ellipseGlow(g, cx, cy, rx, ry, stops) {
     g.save();
     g.translate(cx, cy);
@@ -1161,8 +1462,16 @@
     }
   }
   window.addEventListener('keydown', function (e) {
-    if (!photoPreview.hidden) {                        /* 大图开着时只认 Esc 关闭 */
+    if (!photoPreview.hidden) {                        /* 大图开着时只认 Esc 关闭、Delete 删除 */
       if (e.code === 'Escape') closePhoto();
+      else if (e.code === 'Delete' || e.code === 'Backspace') deleteCurrentPhoto();
+      return;
+    }
+    if (!document.getElementById('shareBox').hidden) {  /* 分享链接框开着时同理 */
+      if (e.code === 'Escape') {
+        document.getElementById('shareBox').hidden = true;
+        document.getElementById('shareLinkText').value = '';
+      }
       return;
     }
     if (!savePreview.hidden) {                         /* 保存预览开着时同理 */
